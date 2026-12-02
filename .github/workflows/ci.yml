@@ -5,12 +5,36 @@ on:
     branches: [main]
     tags: ["v*"]
   pull_request:
+  schedule:
+    - cron: "17 2 * * *"
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+# One group per ref and event: a new push to a pull request cancels its older run; pushes to main, tags and full
+# runs always finish, and a full run never waits for a push or the other way round (TST-021).
+concurrency:
+  group: ci-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   go-library:
     uses: govengers/.github/.github/workflows/go-library.yml@v1
+    with:
+      full: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v') }}
+      budget-seconds: 300 # TST-018: fails a run that is not full when its checks took over 300 s
     permissions:
       contents: write # the badges job pushes test and coverage badges to the badges branch
+
+  # A red scheduled or dispatched run opens an issue, every further red run comments, the next green one closes it
+  alert:
+    needs: go-library
+    if: ${{ always() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
+    uses: govengers/.github/.github/workflows/nightly-alert.yml@v1
+    with:
+      result: ${{ needs.go-library.result }}
+      assignees: ${{ vars.CI_ALERT_ASSIGNEES }}
+    permissions:
+      issues: write # the issue of a red scheduled or dispatched run
+      actions: read # its failed jobs
